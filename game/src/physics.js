@@ -1,219 +1,219 @@
-// How a racer moves and how a race is scored: throttle and steering,
+// How a car moves and how a race is scored: throttle and steering,
 // grip, slowing down off the road, boost pads, cars nudging each other,
-// checkpoints and lap timing.
+// gates and lap timing.
 //
-// A racer carries one number that never lies: `travel`, the forward
-// distance it has covered since the grid. The start line sits `backLen`
-// ahead of the grid, so lap k is done at travel = backLen + k * loop
-// length and checkpoint j of lap k at backLen + (k-1) * loop + j * loop/8.
+// A car carries one number that never lies: `run`, the forward
+// distance it has covered since the grid. The start line sits `toLine`
+// ahead of the grid, so lap k is done at run = toLine + k * loop
+// length and gate j of lap k at toLine + (k-1) * loop + j * loop/8.
 // One accumulator can never jump the way a signed distance from the
-// line does when the nearest-mark lookup snaps.
-import { TUNE, LAPS, CHECKPOINTS, ROAD_HALF } from './config.js';
-import { closestMark } from './track.js';
+// line does when the nearest-dot lookup snaps.
+import { DRIVE, ROUNDS, GATES, HALF_LANE } from './config.js';
+import { nearestDot } from './track.js';
 
-export function spawnRacer(def, circuit, slot) {
-  // The grid: two racers a row, just behind the line, facing the road.
+export function makeCar(spec, course, slot) {
+  // The grid: two cars a row, just behind the line, facing the road.
   const row = Math.floor(slot / 2);
   const col = slot % 2;
   const back = 46 + row * 52;
-  const stepLen = circuit.loopLen / circuit.marks.length;
-  const at =
-    (((circuit.marks.length - Math.round(back / stepLen)) % circuit.marks.length) +
-      circuit.marks.length) %
-    circuit.marks.length;
-  const m = circuit.marks[at];
-  const side = col === 0 ? -ROAD_HALF * 0.42 : ROAD_HALF * 0.42;
+  const stepLen = course.len / course.dots.length;
+  const idx =
+    (((course.dots.length - Math.round(back / stepLen)) % course.dots.length) +
+      course.dots.length) %
+    course.dots.length;
+  const d = course.dots[idx];
+  const side = col === 0 ? -HALF_LANE * 0.42 : HALF_LANE * 0.42;
   return {
-    def,
-    tag: def.tag,
-    human: def.human,
-    px: m.px - Math.sin(m.heading) * side,
-    py: m.py + Math.cos(m.heading) * side,
-    nose: m.heading,
-    vel: 0,
+    spec,
+    call: spec.call,
+    isYou: spec.isYou,
+    x: d.x - Math.sin(d.dir) * side,
+    y: d.y + Math.cos(d.dir) * side,
+    angle: d.dir,
+    speed: 0,
     lap: 1,
-    nextGate: 0, // next checkpoint to cross (0..CHECKPOINTS)
-    along: m.along,
-    prevAlong: m.along,
-    mark: at,
+    gate: 0, // next gate to cross (0..GATES)
+    dist: d.dist,
+    prevDist: d.dist,
+    dot: idx,
     side,
-    backLen: circuit.loopLen - m.along,
-    travel: 0,
+    toLine: course.len - d.dist,
+    run: 0,
     wrong: 0,
-    boostLeft: 0,
-    coolLeft: 0,
-    sliding: false,
-    offRoad: false,
+    padLeft: 0,
+    cool: 0,
+    drift: false,
+    dirt: false,
     done: false,
     doneAt: 0,
-    lapTimes: [],
-    lapStartAt: 0,
-    lastLap: 0,
-    bestLap: 0,
+    laps: [],
+    lapStart: 0,
+    last: 0,
+    best: 0,
     slot,
-    stillFor: 0,
+    stuckFor: 0,
   };
 }
 
-// Put a racer back on the grid (race start / restart).
-export function resetRacer(racer, circuit) {
-  Object.assign(racer, spawnRacer(racer.def, circuit, racer.slot));
+// Put a car back on the grid (race start / restart).
+export function resetCar(car, course) {
+  Object.assign(car, makeCar(car.spec, course, car.slot));
 }
 
 // Smallest signed turn from heading b to heading a, in (-PI, PI].
-export function wrapAngle(a, b) {
+export function angleDiff(a, b) {
   let d = a - b;
   while (d > Math.PI) d -= 2 * Math.PI;
   while (d < -Math.PI) d += 2 * Math.PI;
   return d;
 }
 
-// One driving step. `pedal` is { gas 0..1, brake 0..1, turn -1..1 }.
-// The racer is mutated in place; nothing is returned.
-export function stepRacer(racer, pedal, dt, circuit) {
-  if (racer.done) {
-    // Finished racers coast gently to a stop past the line.
-    racer.vel = Math.max(0, racer.vel - TUNE.brakes * 0.6 * dt);
+// One driving step. `pedal` is { go 0..1, stop 0..1, steer -1..1 }.
+// The car is mutated in place; nothing is returned.
+export function driveCar(car, pedal, dt, course) {
+  if (car.done) {
+    // Finished cars coast gently to a stop past the line.
+    car.speed = Math.max(0, car.speed - DRIVE.stop * 0.6 * dt);
   } else {
-    const boosting = racer.boostLeft > 0;
-    if (boosting) racer.boostLeft -= dt;
-    if (racer.coolLeft > 0) racer.coolLeft -= dt;
+    const boosting = car.padLeft > 0;
+    if (boosting) car.padLeft -= dt;
+    if (car.cool > 0) car.cool -= dt;
 
-    const cap = racer.offRoad ? TUNE.topOff : boosting ? TUNE.boostTop : TUNE.top;
-    if (pedal.gas > 0) {
-      racer.vel += (TUNE.thrust * pedal.gas + (boosting ? TUNE.boostThrust : 0)) * dt;
+    const cap = car.dirt ? DRIVE.maxDirt : boosting ? DRIVE.padMax : DRIVE.max;
+    if (pedal.go > 0) {
+      car.speed += (DRIVE.push * pedal.go + (boosting ? DRIVE.padPush : 0)) * dt;
     }
-    if (pedal.brake > 0) {
-      if (racer.vel > 12) racer.vel -= TUNE.brakes * pedal.brake * dt;
-      else racer.vel -= TUNE.reverse * pedal.brake * dt;
+    if (pedal.stop > 0) {
+      if (car.speed > 12) car.speed -= DRIVE.stop * pedal.stop * dt;
+      else car.speed -= DRIVE.rev * pedal.stop * dt;
     }
     // Drag grows with speed; rolling resistance is a flat scrub.
-    racer.vel -= racer.vel * TUNE.drag * dt + Math.sign(racer.vel) * TUNE.roll * dt;
-    if (Math.abs(racer.vel) < 4 && pedal.gas <= 0 && pedal.brake <= 0) racer.vel = 0;
-    racer.vel = Math.max(-TUNE.topBack, Math.min(cap, racer.vel));
+    car.speed -= car.speed * DRIVE.wind * dt + Math.sign(car.speed) * DRIVE.scrub * dt;
+    if (Math.abs(car.speed) < 4 && pedal.go <= 0 && pedal.stop <= 0) car.speed = 0;
+    car.speed = Math.max(-DRIVE.maxRev, Math.min(cap, car.speed));
 
     // Steering bites harder when slow and gentles off at speed; the nose
     // chases the wheel instead of snapping to it.
-    const fast = Math.min(1, Math.abs(racer.vel) / TUNE.top);
-    const rate = TUNE.steerSlow + (TUNE.steerFast - TUNE.steerSlow) * fast;
-    const want = pedal.turn * rate * Math.sign(racer.vel || 1);
-    racer.nose += want * Math.min(1, Math.abs(racer.vel) / 90) * dt;
+    const fast = Math.min(1, Math.abs(car.speed) / DRIVE.max);
+    const rate = DRIVE.turnLow + (DRIVE.turnHigh - DRIVE.turnLow) * fast;
+    const want = pedal.steer * rate * Math.sign(car.speed || 1);
+    car.angle += want * Math.min(1, Math.abs(car.speed) / 90) * dt;
 
     // Hard steering at speed scrubs speed and leaves tyre marks.
-    racer.sliding = Math.abs(pedal.turn) > 0.82 && Math.abs(racer.vel) > 380;
-    if (racer.sliding) racer.vel -= 34 * dt;
+    car.drift = Math.abs(pedal.steer) > 0.82 && Math.abs(car.speed) > 380;
+    if (car.drift) car.speed -= 34 * dt;
   }
 
-  racer.px += Math.cos(racer.nose) * racer.vel * dt;
-  racer.py += Math.sin(racer.nose) * racer.vel * dt;
+  car.x += Math.cos(car.angle) * car.speed * dt;
+  car.y += Math.sin(car.angle) * car.speed * dt;
 
   // Boost pads: the nose crossing one re-arms the boost.
-  if (racer.coolLeft <= 0 && !racer.done) {
-    for (const pad of circuit.boosters) {
-      const dx = racer.px - pad.px;
-      const dy = racer.py - pad.py;
-      const fwd = dx * Math.cos(pad.heading) + dy * Math.sin(pad.heading);
-      const lat = -dx * Math.sin(pad.heading) + dy * Math.cos(pad.heading);
-      if (Math.abs(fwd) < pad.h / 2 + 12 && Math.abs(lat) < pad.w / 2) {
-        racer.boostLeft = TUNE.boostSecs;
-        racer.coolLeft = 2.5;
+  if (car.cool <= 0 && !car.done) {
+    for (const pad of course.pads) {
+      const dx = car.x - pad.x;
+      const dy = car.y - pad.y;
+      const fwd = dx * Math.cos(pad.dir) + dy * Math.sin(pad.dir);
+      const lat = -dx * Math.sin(pad.dir) + dy * Math.cos(pad.dir);
+      if (Math.abs(fwd) < pad.long / 2 + 12 && Math.abs(lat) < pad.wide / 2) {
+        car.padLeft = DRIVE.padTime;
+        car.cool = 2.5;
         break;
       }
     }
   }
 }
 
-// Shove overlapping racers apart so the field can never stack up.
-export function separate(racers) {
-  const r = TUNE.radius;
-  for (let i = 0; i < racers.length; i++) {
-    for (let j = i + 1; j < racers.length; j++) {
-      const a = racers[i];
-      const b = racers[j];
-      const dx = b.px - a.px;
-      const dy = b.py - a.py;
+// Shove overlapping cars apart so the field can never stack up.
+export function unstack(cars) {
+  const r = DRIVE.size;
+  for (let i = 0; i < cars.length; i++) {
+    for (let j = i + 1; j < cars.length; j++) {
+      const a = cars[i];
+      const b = cars[j];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
       const d = Math.hypot(dx, dy);
       const min = r * 2 + 4;
       if (d > 0.01 && d < min) {
         const push = (min - d) / 2;
         const nx = dx / d;
         const ny = dy / d;
-        a.px -= nx * push;
-        a.py -= ny * push;
-        b.px += nx * push;
-        b.py += ny * push;
+        a.x -= nx * push;
+        a.y -= ny * push;
+        b.x += nx * push;
+        b.y += ny * push;
         // The slower car loses a little speed in the rub.
-        if (a.vel > b.vel) b.vel *= 0.985;
-        else a.vel *= 0.985;
+        if (a.speed > b.speed) b.speed *= 0.985;
+        else a.speed *= 0.985;
       }
     }
   }
 }
 
-// Race progress: nearest centreline mark, sideways gap, checkpoint
-// passes and lap times. `clock` is seconds since GO.
-export function trackProgress(racer, circuit, clock) {
-  const near = closestMark(circuit, racer.px, racer.py, racer.mark);
-  racer.mark = near.at;
-  racer.side = near.side;
-  racer.offRoad = Math.abs(near.side) > ROAD_HALF + 6;
+// Race progress: nearest centreline dot, sideways gap, gate passes
+// and lap times. `clock` is seconds since GO.
+export function updateRace(car, course, clock) {
+  const near = nearestDot(course, car.x, car.y, car.dot);
+  car.dot = near.idx;
+  car.side = near.side;
+  car.dirt = Math.abs(near.side) > HALF_LANE + 6;
 
   // Forward step along the loop, safe across the start-line wrap.
-  const was = racer.prevAlong;
-  let step = near.mark.along - was;
-  const half = circuit.loopLen / 2;
-  if (step > half) step -= circuit.loopLen;
-  if (step < -half) step += circuit.loopLen;
+  const was = car.prevDist;
+  let step = near.dot.dist - was;
+  const half = course.len / 2;
+  if (step > half) step -= course.len;
+  if (step < -half) step += course.len;
   if (Math.abs(step) < 220) {
-    racer.along = near.mark.along;
-    racer.prevAlong = near.mark.along;
-    if (step < -0.5) racer.wrong += 1 / 60;
-    else racer.wrong = Math.max(0, racer.wrong - 1 / 30);
+    car.dist = near.dot.dist;
+    car.prevDist = near.dot.dist;
+    if (step < -0.5) car.wrong += 1 / 60;
+    else car.wrong = Math.max(0, car.wrong - 1 / 30);
   } else {
     step = 0; // a teleport: trust no step this frame
   }
 
-  // Only the accumulator feeds laps and checkpoints. (racer.along is the
-  // nearest mark's distance, used by the AI lookahead; it can jump when
-  // the lookup snaps, so laps never read it.)
-  racer.travel += step;
+  // Only the accumulator feeds laps and gates. (car.dist is the nearest
+  // dot's distance, used by the AI lookahead; it can jump when the
+  // lookup snaps, so laps never read it.)
+  car.run += step;
 
-  if (racer.done) return;
+  if (car.done) return;
 
-  // Checkpoints are thresholds on the accumulator, so a tracking jump
-  // can never skip one: the loop counts every line the racer reached.
-  const span = circuit.loopLen / CHECKPOINTS;
-  let next = racer.backLen + (racer.lap - 1) * circuit.loopLen + racer.nextGate * span;
-  while (racer.nextGate < CHECKPOINTS && racer.travel >= next) {
-    racer.nextGate += 1;
+  // Gates are thresholds on the accumulator, so a tracking jump can
+  // never skip one: the loop counts every line the car reached.
+  const span = course.len / GATES;
+  let next = car.toLine + (car.lap - 1) * course.len + car.gate * span;
+  while (car.gate < GATES && car.run >= next) {
+    car.gate += 1;
     next += span;
   }
 
   // Lap done: the accumulator passed the lap's finish line with every
-  // checkpoint of the lap counted.
-  if (racer.nextGate >= CHECKPOINTS && racer.travel >= racer.backLen + racer.lap * circuit.loopLen) {
-    const lapTime = clock - racer.lapStartAt;
+  // gate of the lap counted.
+  if (car.gate >= GATES && car.run >= car.toLine + car.lap * course.len) {
+    const lapTime = clock - car.lapStart;
     if (lapTime > 5) {
-      racer.lapTimes.push(lapTime);
-      racer.lastLap = lapTime;
-      if (!racer.bestLap || lapTime < racer.bestLap) racer.bestLap = lapTime;
-      racer.lap += 1;
-      racer.nextGate = 0;
-      racer.lapStartAt = clock;
-      if (racer.lap > LAPS) {
-        racer.done = true;
-        racer.doneAt = clock;
+      car.laps.push(lapTime);
+      car.last = lapTime;
+      if (!car.best || lapTime < car.best) car.best = lapTime;
+      car.lap += 1;
+      car.gate = 0;
+      car.lapStart = clock;
+      if (car.lap > ROUNDS) {
+        car.done = true;
+        car.doneAt = clock;
       }
     }
   }
 }
 
-// Running order: finished racers by time, then by distance covered.
-export function runningOrder(racers) {
-  return [...racers].sort((a, b) => {
+// Running order: finished cars by time, then by distance covered.
+export function orderOf(cars) {
+  return [...cars].sort((a, b) => {
     if (a.done && b.done) return a.doneAt - b.doneAt;
     if (a.done) return -1;
     if (b.done) return 1;
-    return b.travel - a.travel;
+    return b.run - a.run;
   });
 }

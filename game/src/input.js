@@ -3,96 +3,96 @@
 // The mouse steers toward the pointer; holding the button is throttle.
 // The one-shot flags (start/pause/restart/mute/digit) are consumed by
 // the main loop, so one press can never fire twice.
-export function createControls(canvas) {
-  const down = new Set();
-  const controls = {
-    mx: 0,
-    my: 0,
-    mDown: false,
-    mLive: false,
-    startHit: false,
-    pauseHit: false,
-    restartHit: false,
-    muteHit: false,
-    digitHit: 0, // 1-4 when a menu key was hit, consumed by the loop
+export function makeKeys(canvas) {
+  const held = new Set();
+  const keys = {
+    mouseX: 0,
+    mouseY: 0,
+    mouseDown: false,
+    mouseSeen: false,
+    startPressed: false,
+    pausePressed: false,
+    restartPressed: false,
+    mutePressed: false,
+    digitPressed: 0, // 1-4 when a menu key was hit, consumed by the loop
 
     // Driving pedals for this frame.
-    sample() {
-      const left = down.has('ArrowLeft') || down.has('KeyA');
-      const right = down.has('ArrowRight') || down.has('KeyD');
-      const up = down.has('ArrowUp') || down.has('KeyW');
-      const dn = down.has('ArrowDown') || down.has('KeyS');
-      const space = down.has('Space');
+    read() {
+      const left = held.has('ArrowLeft') || held.has('KeyA');
+      const right = held.has('ArrowRight') || held.has('KeyD');
+      const up = held.has('ArrowUp') || held.has('KeyW');
+      const dn = held.has('ArrowDown') || held.has('KeyS');
+      const space = held.has('Space');
       const halfW = window.innerWidth / 2;
-      let turn = (right ? 1 : 0) - (left ? 1 : 0);
-      let gas = up || this.mDown ? 1 : 0;
-      let brake = dn || space ? 1 : 0;
+      let steer = (right ? 1 : 0) - (left ? 1 : 0);
+      let go = up || this.mouseDown ? 1 : 0;
+      let stop = dn || space ? 1 : 0;
       // Mouse steering: where the pointer sits left/right of centre.
-      if (this.mLive) {
-        const dx = (this.mx - halfW) / halfW;
-        if (Math.abs(dx) > 0.08) turn = Math.max(-1, Math.min(1, dx * (this.mDown ? 1.6 : 1.4)));
+      if (this.mouseSeen) {
+        const dx = (this.mouseX - halfW) / halfW;
+        if (Math.abs(dx) > 0.08) steer = Math.max(-1, Math.min(1, dx * (this.mouseDown ? 1.6 : 1.4)));
       }
-      if (this.mDown && this.mLive) gas = 1;
-      return { gas, brake, turn };
+      if (this.mouseDown && this.mouseSeen) go = 1;
+      return { go, stop, steer };
     },
-    takeStart() {
-      const v = this.startHit;
-      this.startHit = false;
+    useStart() {
+      const v = this.startPressed;
+      this.startPressed = false;
       return v;
     },
-    takePause() {
-      const v = this.pauseHit;
-      this.pauseHit = false;
+    usePause() {
+      const v = this.pausePressed;
+      this.pausePressed = false;
       return v;
     },
-    takeRestart() {
-      const v = this.restartHit;
-      this.restartHit = false;
+    useRestart() {
+      const v = this.restartPressed;
+      this.restartPressed = false;
       return v;
     },
-    takeMute() {
-      const v = this.muteHit;
-      this.muteHit = false;
+    useMute() {
+      const v = this.mutePressed;
+      this.mutePressed = false;
       return v;
     },
-    takeDigit() {
-      const v = this.digitHit;
-      this.digitHit = 0;
+    useDigit() {
+      const v = this.digitPressed;
+      this.digitPressed = 0;
       return v;
     },
   };
 
   // Which physical keys scroll the page if we let them (we don't).
-  const SCROLLERS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'];
+  const BLOCKED = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'];
 
   window.addEventListener('keydown', (e) => {
-    if (SCROLLERS.includes(e.code)) e.preventDefault();
+    if (BLOCKED.includes(e.code)) e.preventDefault();
     if (e.repeat) return;
-    down.add(e.code);
-    if (e.code === 'Space' || e.code === 'Enter') controls.startHit = true;
-    if (e.code === 'KeyP' || e.code === 'Escape') controls.pauseHit = true;
-    if (e.code === 'KeyR') controls.restartHit = true;
-    if (e.code === 'KeyM') controls.muteHit = true;
+    held.add(e.code);
+    if (e.code === 'Space' || e.code === 'Enter') keys.startPressed = true;
+    if (e.code === 'KeyP' || e.code === 'Escape') keys.pausePressed = true;
+    if (e.code === 'KeyR') keys.restartPressed = true;
+    if (e.code === 'KeyM') keys.mutePressed = true;
     const digit = { Digit1: 1, Digit2: 2, Digit3: 3, Digit4: 4 }[e.code];
-    if (digit) controls.digitHit = digit;
+    if (digit) keys.digitPressed = digit;
   });
-  window.addEventListener('keyup', (e) => down.delete(e.code));
-  window.addEventListener('blur', () => down.clear());
+  window.addEventListener('keyup', (e) => held.delete(e.code));
+  window.addEventListener('blur', () => held.clear());
 
   canvas.addEventListener('pointermove', (e) => {
-    controls.mx = e.clientX;
-    controls.my = e.clientY;
-    controls.mLive = true;
+    keys.mouseX = e.clientX;
+    keys.mouseY = e.clientY;
+    keys.mouseSeen = true;
   });
   canvas.addEventListener('pointerdown', (e) => {
-    controls.mx = e.clientX;
-    controls.my = e.clientY;
-    controls.mDown = true;
-    controls.mLive = true;
-    controls.startHit = true;
+    keys.mouseX = e.clientX;
+    keys.mouseY = e.clientY;
+    keys.mouseDown = true;
+    keys.mouseSeen = true;
+    keys.startPressed = true;
   });
   window.addEventListener('pointerup', () => {
-    controls.mDown = false;
+    keys.mouseDown = false;
   });
-  return controls;
+  return keys;
 }

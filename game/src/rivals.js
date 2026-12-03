@@ -2,112 +2,115 @@
 // brakes for the bend ahead, lifts off when a car sits right in front
 // of it, and races with its own lane and nerve so the eight-car field
 // stays close for a whole race.
-import { TUNE, ROAD_HALF } from './config.js';
-import { markAt, closestMark } from './track.js';
-import { wrapAngle } from './physics.js';
+import { DRIVE, HALF_LANE } from './config.js';
+import { dotAt, nearestDot } from './track.js';
+import { angleDiff } from './physics.js';
 
 // One temperament per rival: which lane it likes, how hard it pushes,
 // how much of its speed it keeps through a corner.
-const TRAITS = {
-  MARA: { lane: -14, nerve: 0.92, brakeNerve: 0.86 },
-  JUNO: { lane: 16, nerve: 0.8, brakeNerve: 0.78 },
-  VEX: { lane: 0, nerve: 1.0, brakeNerve: 0.92 },
-  KAI: { lane: -22, nerve: 0.95, brakeNerve: 0.9 },
-  NOVA: { lane: 22, nerve: 0.86, brakeNerve: 0.82 },
-  ORIN: { lane: -8, nerve: 0.88, brakeNerve: 0.84 },
-  ZED: { lane: 8, nerve: 0.75, brakeNerve: 0.72 },
+const TEMPER = {
+  MARA: { line: -14, guts: 0.92, caution: 0.86 },
+  JUNO: { line: 16, guts: 0.8, caution: 0.78 },
+  VEX: { line: 0, guts: 1.0, caution: 0.92 },
+  KAI: { line: -22, guts: 0.95, caution: 0.9 },
+  NOVA: { line: 22, guts: 0.86, caution: 0.82 },
+  ORIN: { line: -8, guts: 0.88, caution: 0.84 },
+  ZED: { line: 8, guts: 0.75, caution: 0.72 },
 };
 
-function clamp(v, lo, hi) {
+function pin(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-// Pedals for one self-driving racer: { gas, brake, turn }. `field` is
-// the whole field (for traffic). Rubber-banding keeps the race close:
-// a rival a long way behind the player runs a touch quicker, one a long
+// Pedals for one self-driving car: { go, stop, steer }. `field` is the
+// whole field (for traffic). Rubber-banding keeps the race close: a
+// rival a long way behind the player runs a touch quicker, one a long
 // way ahead a touch slower.
-export function pilot(racer, circuit, field, dt) {
-  const trait = TRAITS[racer.tag] || TRAITS.MARA;
-  const player = field.find((c) => c.human);
+export function driveAI(car, course, field, dt) {
+  const temper = TEMPER[car.call] || TEMPER.MARA;
+  const player = field.find((c) => c.isYou);
 
   // Aim down the road, not at the nose: the lookahead grows with speed.
-  const pace = Math.max(0, racer.vel);
+  const pace = Math.max(0, car.speed);
   const ahead = 70 + pace * 0.42;
-  const far = circuit.marks[markAt(circuit, racer.along + ahead)];
-  const bendAhead = circuit.marks[markAt(circuit, racer.along + ahead * 1.8)];
+  const far = course.dots[dotAt(course, car.dist + ahead)];
+  const bendAhead = course.dots[dotAt(course, car.dist + ahead * 1.8)];
 
   // The racing line: the driver's lane, pulled toward the inside of the
   // next bend so the car cuts the apex instead of hugging the middle.
-  const apex = clamp(-bendAhead.bend * 26000, -ROAD_HALF * 0.55, ROAD_HALF * 0.55);
-  const lane = clamp(trait.lane + apex, -ROAD_HALF * 0.6, ROAD_HALF * 0.6);
-  let tx = far.px - Math.sin(far.heading) * lane;
-  let ty = far.py + Math.cos(far.heading) * lane;
+  const apex = pin(-bendAhead.curve * 26000, -HALF_LANE * 0.55, HALF_LANE * 0.55);
+  const lane = pin(temper.line + apex, -HALF_LANE * 0.6, HALF_LANE * 0.6);
+  let tx = far.x - Math.sin(far.dir) * lane;
+  let ty = far.y + Math.cos(far.dir) * lane;
 
   // Overtaking: if a car sits just ahead and close, move to the open side.
   for (const other of field) {
-    if (other === racer) continue;
-    const gap = other.travel - racer.travel;
+    if (other === car) continue;
+    const gap = other.run - car.run;
     if (gap > 0 && gap < 150) {
       const side = (other.side >= 0 ? -1 : 1) * 26;
-      tx -= Math.sin(far.heading) * side;
-      ty += Math.cos(far.heading) * side;
+      tx -= Math.sin(far.dir) * side;
+      ty += Math.cos(far.dir) * side;
     }
   }
 
-  const wantNose = Math.atan2(ty - racer.py, tx - racer.px);
-  const turn = clamp(wrapAngle(wantNose, racer.nose) * 2.4, -1, 1);
+  const wantAngle = Math.atan2(ty - car.y, tx - car.x);
+  const steer = pin(angleDiff(wantAngle, car.angle) * 2.4, -1, 1);
 
   // Corner speed: shed pace for the bend ahead, in proportion to how
   // sharp it is.
-  const bend = Math.abs(bendAhead.bend);
-  let wantSpeed = TUNE.top * racer.def.pace;
+  const bend = Math.abs(bendAhead.curve);
+  let wantSpeed = DRIVE.max * car.spec.clip;
   if (bend > 0.0009) {
-    wantSpeed *= 1 - clamp((bend - 0.0009) * 260, 0, 0.5) * trait.brakeNerve;
+    wantSpeed *= 1 - pin((bend - 0.0009) * 260, 0, 0.5) * temper.caution;
   }
   // Traffic: lift off rather than ram the car ahead.
   for (const other of field) {
-    if (other === racer) continue;
-    const gap = other.travel - racer.travel;
-    if (gap > 0 && gap < 90 && Math.abs(other.side - racer.side) < 44) {
-      wantSpeed = Math.min(wantSpeed, Math.max(120, other.vel * 0.92));
+    if (other === car) continue;
+    const gap = other.run - car.run;
+    if (gap > 0 && gap < 90 && Math.abs(other.side - car.side) < 44) {
+      wantSpeed = Math.min(wantSpeed, Math.max(120, other.speed * 0.92));
     }
   }
   // Rubber-band: up to +/-6% around the player's pace.
-  if (player && !racer.done) {
-    const gap = player.travel - racer.travel;
-    wantSpeed += clamp(gap / 2600, -0.06, 0.06) * TUNE.top;
+  if (player && !car.done) {
+    const gap = player.run - car.run;
+    wantSpeed += pin(gap / 2600, -0.06, 0.06) * DRIVE.max;
   }
+  // While a boost pad is live, don't brake against it: hold the pad's
+  // higher cap so the burst actually pays off.
+  if (car.padLeft > 0) wantSpeed = Math.max(wantSpeed, DRIVE.padMax);
 
-  let gas = 0;
-  let brake = 0;
-  if (racer.vel < wantSpeed) gas = 0.92 + 0.08 * trait.nerve;
-  else if (racer.vel > wantSpeed + 26) brake = 0.75;
-  if (racer.vel < 0) gas = 1;
+  let go = 0;
+  let stop = 0;
+  if (car.speed < wantSpeed) go = 0.92 + 0.08 * temper.guts;
+  else if (car.speed > wantSpeed + 26) stop = 0.75;
+  if (car.speed < 0) go = 1;
 
   // Stuck rescue: barely moving while trying means it is beached on a
   // wall or a rival — reverse briefly, then try again.
-  if (Math.abs(racer.vel) < 24 && gas > 0) {
-    racer.stillFor += dt;
-    if (racer.stillFor > 1.4) {
-      brake = 1;
-      gas = 0;
-      if (racer.stillFor > 2.4) racer.stillFor = 0;
+  if (Math.abs(car.speed) < 24 && go > 0) {
+    car.stuckFor += dt;
+    if (car.stuckFor > 1.4) {
+      stop = 1;
+      go = 0;
+      if (car.stuckFor > 2.4) car.stuckFor = 0;
     }
   } else {
-    racer.stillFor = 0;
+    car.stuckFor = 0;
   }
-  return { gas, brake, turn };
+  return { go, stop, steer };
 }
 
 // Drive the player's car with the same brain (title-screen demo and
 // screenshot scenes).
-export function autoPilot(racer, circuit, field, dt) {
-  return pilot(racer, circuit, field, dt);
+export function selfDrive(car, course, field, dt) {
+  return driveAI(car, course, field, dt);
 }
 
 // Keep a car on the racing line for a demo: same brain, player included.
-export function demoPilot(racer, circuit, field, dt) {
-  return pilot(racer, circuit, field, dt);
+export function demoDrive(car, course, field, dt) {
+  return driveAI(car, course, field, dt);
 }
 
-export { closestMark };
+export { nearestDot };
