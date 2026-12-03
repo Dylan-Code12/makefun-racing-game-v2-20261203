@@ -1,0 +1,18 @@
+/* Ember Peak GP — page chrome only. The game is the canvas. */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: #0a0610;
+  overflow: hidden;
+}
+
+canvas#game {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  object-fit: contain;
+  background: #1c1018;
+  cursor: crosshair;
+}
