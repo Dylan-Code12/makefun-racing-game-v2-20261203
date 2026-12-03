@@ -1,127 +1,128 @@
-// Ember Peak GP — tuning, the three circuits and the eight-car field.
-// One job: every number the rest of the game reads, in one place.
+// Ember Peak GP — every number the game runs on, in one place.
+// The three night circuits, the eight-car field, the driving model and
+// the championship scoring. Nothing here draws or moves anything; it
+// just says what the numbers are so the rest of the code can read them.
 
-export const WORLD = { width: 2600, height: 1800 };
+export const ARENA = { w: 2600, h: 1800 };
 
-// The championship runs three night circuits, one race each. Every track
-// is its own closed loop with its own palette, so a single screenshot
-// reads as a different place.
-export const TRACKS = [
+// One championship = three races, one per circuit, in this order. Each
+// circuit is a closed loop of waypoints with its own look, so a single
+// screenshot reads as a different place at night.
+export const CIRCUITS = [
   {
-    name: 'EMBER PEAK',
-    short: 'EMBER',
-    tagline: 'Volcano night circuit — lava glow, hairpin, fast sweeper',
-    accent: '#ff7a2f',
-    glow: '#ff5a1f',
-    groundTop: '#1c1018',
-    groundBottom: '#2a1420',
-    decor: 'volcano',
-    points: [
-      { x: 500, y: 1400 },
-      { x: 1050, y: 1460 },
-      { x: 1650, y: 1380 },
-      { x: 2100, y: 1140 },
-      { x: 2290, y: 780 },
-      { x: 2100, y: 430 },
-      { x: 1580, y: 300 },
-      { x: 1080, y: 390 },
-      { x: 700, y: 300 },
-      { x: 360, y: 560 },
-      { x: 300, y: 960 },
+    label: 'EMBER PEAK',
+    code: 'EMBER',
+    blurb: 'Volcano night circuit — lava glow, hairpin, fast sweeper',
+    hue: '#ff7a2f',
+    ember: '#ff5a1f',
+    soilTop: '#1c1018',
+    soilBottom: '#2a1420',
+    scene: 'volcano',
+    stops: [
+      [500, 1400],
+      [1050, 1460],
+      [1650, 1380],
+      [2100, 1140],
+      [2290, 780],
+      [2100, 430],
+      [1580, 300],
+      [1080, 390],
+      [700, 300],
+      [360, 560],
+      [300, 960],
     ],
   },
   {
-    name: 'TIDAL REEF',
-    short: 'REEF',
-    tagline: 'Coastal twist — S-curves over the lagoon, no room to relax',
-    accent: '#22d3ee',
-    glow: '#0ea5c4',
-    groundTop: '#081a22',
-    groundBottom: '#0d2a33',
-    decor: 'lagoon',
-    points: [
-      { x: 420, y: 1500 },
-      { x: 900, y: 1560 },
-      { x: 1400, y: 1480 },
-      { x: 1900, y: 1560 },
-      { x: 2250, y: 1300 },
-      { x: 2180, y: 950 },
-      { x: 1800, y: 820 },
-      { x: 1500, y: 1020 },
-      { x: 1150, y: 820 },
-      { x: 800, y: 900 },
-      { x: 560, y: 1150 },
-      { x: 380, y: 1250 },
+    label: 'TIDAL REEF',
+    code: 'REEF',
+    blurb: 'Coastal twist — S-curves over the lagoon, no room to relax',
+    hue: '#22d3ee',
+    ember: '#0ea5c4',
+    soilTop: '#081a22',
+    soilBottom: '#0d2a33',
+    scene: 'lagoon',
+    stops: [
+      [420, 1500],
+      [900, 1560],
+      [1400, 1480],
+      [1900, 1560],
+      [2250, 1300],
+      [2180, 950],
+      [1800, 820],
+      [1500, 1020],
+      [1150, 820],
+      [800, 900],
+      [560, 1150],
+      [380, 1250],
     ],
   },
   {
-    name: 'NEON QUAY',
-    short: 'QUAY',
-    tagline: 'Harbour sprint — long straights, late braking, neon docks',
-    accent: '#ff4fd8',
-    glow: '#c026d3',
-    groundTop: '#120e20',
-    groundBottom: '#1e1433',
-    decor: 'docks',
-    points: [
-      { x: 380, y: 1420 },
-      { x: 1100, y: 1500 },
-      { x: 1900, y: 1460 },
-      { x: 2280, y: 1150 },
-      { x: 2200, y: 700 },
-      { x: 1750, y: 420 },
-      { x: 1100, y: 380 },
-      { x: 600, y: 480 },
-      { x: 340, y: 800 },
-      { x: 420, y: 1100 },
+    label: 'NEON QUAY',
+    code: 'QUAY',
+    blurb: 'Harbour sprint — long straights, late braking, neon docks',
+    hue: '#ff4fd8',
+    ember: '#c026d3',
+    soilTop: '#120e20',
+    soilBottom: '#1e1433',
+    scene: 'docks',
+    stops: [
+      [380, 1420],
+      [1100, 1500],
+      [1900, 1460],
+      [2280, 1150],
+      [2200, 700],
+      [1750, 420],
+      [1100, 380],
+      [600, 480],
+      [340, 800],
+      [420, 1100],
     ],
   },
 ];
 
-export const TRACK_WIDTH = 124;
-export const TRACK_HALF = TRACK_WIDTH / 2;
+export const ROAD_W = 124;
+export const ROAD_HALF = ROAD_W / 2;
 export const LAPS = 3;
-export const GATES = 8;
-export const SAMPLES_PER_SEGMENT = 64;
+export const CHECKPOINTS = 8;
+export const SAMPLES_PER_SPAN = 64;
 
-// Championship points by finishing position (8 cars): 10-8-6-5-4-3-2-1.
-export const POINTS = [10, 8, 6, 5, 4, 3, 2, 1];
+// Points by finishing place, eight cars: first takes ten, last takes one.
+export const SCORES = [10, 8, 6, 5, 4, 3, 2, 1];
 
-// Gold chevron boost pads: fractions of lap distance along the track.
-export const BOOST_FRACTIONS = [0.16, 0.5, 0.84];
+// Gold chevron pads sit at these fractions of a lap.
+export const PAD_SPOTS = [0.16, 0.5, 0.84];
 
-// The eight cars. The player is first; the rest are AI rivals.
-export const CARS = [
-  { name: 'YOU', color: '#ff2e3d', dark: '#8f1218', accent: '#ffd23e', isPlayer: true, skill: 1.0 },
-  { name: 'MARA', color: '#19b8a6', dark: '#0d6e63', accent: '#ffffff', isPlayer: false, skill: 0.99 },
-  { name: 'JUNO', color: '#f2a007', dark: '#9c6400', accent: '#222222', isPlayer: false, skill: 0.975 },
-  { name: 'VEX', color: '#8a5cf6', dark: '#4c2f9e', accent: '#ffffff', isPlayer: false, skill: 0.965 },
-  { name: 'KAI', color: '#7dff2e', dark: '#3f8f0e', accent: '#10240a', isPlayer: false, skill: 0.955 },
-  { name: 'NOVA', color: '#22d3ee', dark: '#0e7490', accent: '#ffffff', isPlayer: false, skill: 0.945 },
-  { name: 'ORIN', color: '#ff4fd8', dark: '#9d0d85', accent: '#ffffff', isPlayer: false, skill: 0.935 },
-  { name: 'ZED', color: '#f2f2f2', dark: '#8a8a8a', accent: '#e5322d', isPlayer: false, skill: 0.925 },
+// The field. The first entry is the human player; the rest drive
+// themselves. `pace` is each rival's share of top speed on a straight.
+export const DRIVERS = [
+  { tag: 'YOU', paint: '#ff2e3d', shade: '#8f1218', stripe: '#ffd23e', human: true, pace: 1.0 },
+  { tag: 'MARA', paint: '#19b8a6', shade: '#0d6e63', stripe: '#ffffff', human: false, pace: 0.99 },
+  { tag: 'JUNO', paint: '#f2a007', shade: '#9c6400', stripe: '#222222', human: false, pace: 0.975 },
+  { tag: 'VEX', paint: '#8a5cf6', shade: '#4c2f9e', stripe: '#ffffff', human: false, pace: 0.965 },
+  { tag: 'KAI', paint: '#7dff2e', shade: '#3f8f0e', stripe: '#10240a', human: false, pace: 0.955 },
+  { tag: 'NOVA', paint: '#22d3ee', shade: '#0e7490', stripe: '#ffffff', human: false, pace: 0.945 },
+  { tag: 'ORIN', paint: '#ff4fd8', shade: '#9d0d85', stripe: '#ffffff', human: false, pace: 0.935 },
+  { tag: 'ZED', paint: '#f2f2f2', shade: '#8a8a8a', stripe: '#e5322d', human: false, pace: 0.925 },
 ];
 
-// Physics tuning (world px, seconds).
-export const PHYSICS = {
-  accel: 430, // px/s^2 at full throttle
-  brake: 900, // px/s^2
-  reverseAccel: 260,
-  maxSpeed: 625, // px/s on tarmac
-  maxReverse: 170,
-  offTrackMax: 250, // px/s off the asphalt
-  drag: 0.32, // 1/s proportional drag
-  rolling: 26, // px/s^2 rolling resistance
-  steerRate: 2.3, // rad/s at low speed
-  steerAtSpeed: 1.15, // rad/s at top speed
-  grip: 8.0, // how fast heading follows steering
-  boostAccel: 520,
-  boostMax: 790,
-  boostTime: 1.25, // seconds of boost per pad
-  carRadius: 19,
-  // Display: 1 world px = 0.42 km/h on the speedometer.
-  kmhPerPx: 0.42,
+// Driving model, in world pixels and seconds.
+export const TUNE = {
+  thrust: 430, // px/s^2 at full throttle
+  brakes: 900, // px/s^2
+  reverse: 260,
+  top: 625, // px/s on the road
+  topBack: 170,
+  topOff: 250, // px/s off the road
+  drag: 0.32, // proportional drag, 1/s
+  roll: 26, // px/s^2 rolling resistance
+  steerSlow: 2.3, // rad/s when crawling
+  steerFast: 1.15, // rad/s at full speed
+  boostThrust: 520,
+  boostTop: 790,
+  boostSecs: 1.25, // seconds of boost from one pad
+  radius: 19,
+  kmh: 0.42, // speedometer: 1 world px/s reads as this many km/h
 };
 
-export const COUNTDOWN_SECONDS = 3;
-export const DEFAULT_SEED = 1;
+export const COUNTDOWN_SECS = 3;
+export const SEED = 1;

@@ -1,187 +1,181 @@
-// Ember Peak GP — boot, state machine and the game loop.
-// Screens: title (menu: championship or one of 3 circuits, live demo race
-// behind it) -> countdown -> racing -> finished (single race) or
-// standings -> next track -> champion (championship), plus pause.
-// Exposes window.__game for play-testing and window.__shotReady for the
-// screenshot scenes in shots.js.
-import { CARS, TRACKS, POINTS, LAPS, DEFAULT_SEED, COUNTDOWN_SECONDS, PHYSICS } from './config.js';
-import { buildTrack } from './track.js';
-import {
-  createCar,
-  resetCarToGrid,
-  updateCar,
-  updateProgress,
-  resolveBumps,
-  raceOrder,
-} from './physics.js';
-import { driveAI } from './rivals.js';
-import { createAudio } from './audio.js';
-import { createInput } from './input.js';
-import { createRenderer } from './render.js';
-import { setupShot } from './shots.js';
+// Ember Peak GP — boot, the screen flow and the game loop.
+// Screens: title (menu: championship or one of 3 circuits, a live demo
+// race running behind it) -> countdown -> racing -> finished (single
+// race) or standings -> next circuit -> champion (championship), plus
+// pause. Exposes window.__game for play-testing and window.__shotReady
+// for the screenshot scenes in shots.js.
+import { DRIVERS, CIRCUITS, SCORES, LAPS, SEED, COUNTDOWN_SECS, TUNE } from './config.js';
+import { assembleCircuit } from './track.js';
+import { spawnRacer, resetRacer, stepRacer, trackProgress, separate, runningOrder } from './physics.js';
+import { pilot } from './rivals.js';
+import { createSound } from './audio.js';
+import { createControls } from './input.js';
+import { createPainter } from './render.js';
+import { stageShot } from './shots.js';
 
-const params = new URLSearchParams(location.search);
-const seed = Number(params.get('seed') || DEFAULT_SEED) || DEFAULT_SEED;
-const shotName = params.get('shot');
-// ?auto=1 drives the player's car with the same AI as the rivals: a
-// hands-free way to watch (or verify) a whole race.
-const autoDrive = params.get('auto') === '1';
+const query = new URLSearchParams(location.search);
+const seed = Number(query.get('seed') || SEED) || SEED;
+const shotName = query.get('shot');
+// ?auto=1 drives the player's car with the same brain as the rivals:
+// a hands-free way to watch (or verify) a whole race.
+const autoDrive = query.get('auto') === '1';
 // ?champ=1 starts the championship straight away (play-test shortcut).
-const autoChamp = params.get('champ') === '1';
+const autoChamp = query.get('champ') === '1';
 
 const canvas = document.getElementById('game');
-const tracks = TRACKS.map((def) => buildTrack(def));
-const renderer = createRenderer(canvas, seed);
-const audio = createAudio();
-const input = createInput(canvas);
+const circuits = CIRCUITS.map((def) => assembleCircuit(def));
+const painter = createPainter(canvas, seed);
+const sound = createSound();
+const controls = createControls(canvas);
 
-const G = {
+// All of the race state in one place.
+const S = {
   screen: 'title', // title | countdown | racing | paused | finished | standings | champion
-  prevScreen: 'racing',
-  countdownT: COUNTDOWN_SECONDS,
-  countdownLit: 0,
+  backTo: 'racing',
+  lightsT: COUNTDOWN_SECS,
+  lightsLit: 0,
   goFlash: 0,
-  elapsed: 0,
-  demoTime: 0,
-  cars: [],
+  clock: 0,
+  demoClock: 0,
+  field: [],
   player: null,
-  camera: { x: 1300, y: 900, zoom: 0.72 },
-  skidMarks: [],
-  particles: [],
+  cam: { x: 1300, y: 900, zoom: 0.72 },
+  skids: [],
+  sparks: [],
   order: [],
-  frozen: false,
-  framesDrawn: 0,
-  muted: false,
+  held: false,
+  frames: 0,
+  silenced: false,
   // Championship state.
   mode: 'single', // single | champ
-  raceIndex: 0, // 0..2 within a championship
-  trackIndex: 0, // which circuit this race runs on
-  points: { YOU: 0, MARA: 0, JUNO: 0, VEX: 0, KAI: 0, NOVA: 0, ORIN: 0, ZED: 0 }, // car name -> championship points
-  standingsOrder: [], // [{name, color, pts, isPlayer}] sorted by points
+  heat: 0, // 0..2 within a championship
+  circuitIdx: 0, // which track this race runs on
+  tally: {}, // racer tag -> championship points
+  table: [], // [{tag, color, pts, human}] sorted by points
 };
 
-function track() {
-  return tracks[G.trackIndex];
+for (const d of DRIVERS) S.tally[d.tag] = 0;
+
+function currentCircuit() {
+  return circuits[S.circuitIdx];
 }
 
-function resetRace() {
-  renderer.setTrack(track());
-  G.cars = CARS.map((def, i) => createCar(def, track(), i));
-  G.player = G.cars[0];
-  G.elapsed = 0;
-  G.goFlash = 0;
-  G.skidMarks = [];
-  G.particles = [];
-  G.order = raceOrder(G.cars);
-  for (const car of G.cars) {
-    car.lapStart = 0;
+function resetHeat() {
+  painter.setCircuit(currentCircuit());
+  S.field = DRIVERS.map((def, i) => spawnRacer(def, currentCircuit(), i));
+  S.player = S.field[0];
+  S.clock = 0;
+  S.goFlash = 0;
+  S.skids = [];
+  S.sparks = [];
+  S.order = runningOrder(S.field);
+  for (const racer of S.field) racer.lapStartAt = 0;
+  snapCam();
+}
+
+function snapCam() {
+  S.cam.x = S.player.px;
+  S.cam.y = S.player.py;
+}
+
+// Begin a race on circuit `idx` (championship or standalone).
+function startHeat(circuitIdx, mode) {
+  S.mode = mode;
+  S.circuitIdx = circuitIdx;
+  if (mode === 'champ' && circuitIdx === 0) {
+    for (const d of DRIVERS) S.tally[d.tag] = 0;
+    S.heat = 0;
   }
-  snapCameraToPlayer();
+  resetHeat();
+  S.screen = 'countdown';
+  S.lightsT = COUNTDOWN_SECS;
+  S.lightsLit = 0;
+  sound.prime();
 }
 
-function snapCameraToPlayer() {
-  G.camera.x = G.player.x;
-  G.camera.y = G.player.y;
+function toLights() {
+  resetHeat();
+  S.screen = 'countdown';
+  S.lightsT = COUNTDOWN_SECS;
+  S.lightsLit = 0;
+  sound.prime();
 }
 
-/** Begin a single race on track `idx` (championship or standalone). */
-function startRace(trackIndex, mode) {
-  G.mode = mode;
-  G.trackIndex = trackIndex;
-  if (mode === 'champ' && trackIndex === 0) {
-    G.points = {};
-    for (const c of CARS) G.points[c.name] = 0;
-    G.raceIndex = 0;
-  }
-  resetRace();
-  G.screen = 'countdown';
-  G.countdownT = COUNTDOWN_SECONDS;
-  G.countdownLit = 0;
-  audio.resume();
+function toGreen() {
+  S.screen = 'racing';
+  S.goFlash = 1;
+  // Space is also the brake: clear any press from the countdown/menu so
+  // a stale start flag can never skip the standings screen later.
+  controls.takeStart();
+  sound.go();
 }
 
-function startCountdown() {
-  resetRace();
-  G.screen = 'countdown';
-  G.countdownT = COUNTDOWN_SECONDS;
-  G.countdownLit = 0;
-  audio.resume();
-}
-
-function beginRace() {
-  G.screen = 'racing';
-  G.goFlash = 1;
-  // Space is also the brake: clear any press from the countdown/menu so a
-  // stale start flag can never skip the standings screen later.
-  input.consumeStart();
-  audio.goBeep();
-}
-
-function awardPoints() {
-  const order = raceOrder(G.cars);
-  order.forEach((car, i) => {
-    G.points[car.name] = (G.points[car.name] || 0) + (POINTS[i] || 0);
+function handOutPoints() {
+  const order = runningOrder(S.field);
+  order.forEach((racer, i) => {
+    S.tally[racer.tag] = (S.tally[racer.tag] || 0) + (SCORES[i] || 0);
   });
-  G.standingsOrder = [...G.cars]
-    .map((car) => ({
-      name: car.name,
-      color: car.def.color,
-      pts: G.points[car.name] || 0,
-      isPlayer: car.isPlayer,
+  S.table = [...S.field]
+    .map((racer) => ({
+      tag: racer.tag,
+      color: racer.def.paint,
+      pts: S.tally[racer.tag] || 0,
+      human: racer.human,
     }))
     .sort((a, b) => b.pts - a.pts);
 }
 
-function finishRace() {
+function settleHeat() {
   // Clear stale Space/click presses (braking sets the same flag) so the
   // standings screen waits for a fresh press.
-  input.consumeStart();
-  if (G.mode === 'champ') {
-    awardPoints();
-    audio.finishFanfare();
-    G.screen = G.raceIndex >= 2 ? 'champion' : 'standings';
-    spawnConfetti();
+  controls.takeStart();
+  if (S.mode === 'champ') {
+    handOutPoints();
+    sound.fanfare();
+    S.screen = S.heat >= 2 ? 'champion' : 'standings';
+    burstConfetti();
   } else {
-    G.screen = 'finished';
-    audio.finishFanfare();
-    spawnConfetti();
+    S.screen = 'finished';
+    sound.fanfare();
+    burstConfetti();
   }
 }
 
-function spawnConfetti() {
+function burstConfetti() {
+  const palette = ['#ffd23e', '#ff2e3d', '#19b8a6', '#ffffff', '#8a5cf6'];
   for (let i = 0; i < 160; i++) {
-    G.particles.push({
-      x: G.player.x + (Math.random() - 0.5) * 700,
-      y: G.player.y + (Math.random() - 0.5) * 420,
+    S.sparks.push({
+      px: S.player.px + (Math.random() - 0.5) * 700,
+      py: S.player.py + (Math.random() - 0.5) * 420,
       vx: (Math.random() - 0.5) * 60,
       vy: 30 + Math.random() * 60,
       life: 1.6 + Math.random(),
       maxLife: 2.6,
-      color: ['#ffd23e', '#ff2e3d', '#19b8a6', '#ffffff', '#8a5cf6'][i % 5],
+      color: palette[i % palette.length],
       size: 3 + Math.random() * 4,
     });
   }
 }
 
-function spawnExhaust(car, dt) {
-  if (car.boost > 0) {
+function puffExhaust(racer, dt) {
+  if (racer.boostLeft > 0) {
     for (let i = 0; i < 2; i++) {
-      G.particles.push({
-        x: car.x - Math.cos(car.angle) * 24 + (Math.random() - 0.5) * 8,
-        y: car.y - Math.sin(car.angle) * 24 + (Math.random() - 0.5) * 8,
-        vx: -Math.cos(car.angle) * 120,
-        vy: -Math.sin(car.angle) * 120,
+      S.sparks.push({
+        px: racer.px - Math.cos(racer.nose) * 24 + (Math.random() - 0.5) * 8,
+        py: racer.py - Math.sin(racer.nose) * 24 + (Math.random() - 0.5) * 8,
+        vx: -Math.cos(racer.nose) * 120,
+        vy: -Math.sin(racer.nose) * 120,
         life: 0.35,
         maxLife: 0.35,
         color: Math.random() < 0.5 ? '#ffd23e' : '#ff9a3d',
         size: 3 + Math.random() * 3,
       });
     }
-    if (car.isPlayer) audio.boostWhoosh();
-  } else if (car.offTrack && Math.abs(car.speed) > 120 && Math.random() < 0.5) {
-    G.particles.push({
-      x: car.x - Math.cos(car.angle) * 20,
-      y: car.y - Math.sin(car.angle) * 20,
+    if (racer.human) sound.whoosh();
+  } else if (racer.offRoad && Math.abs(racer.vel) > 120 && Math.random() < 0.5) {
+    S.sparks.push({
+      px: racer.px - Math.cos(racer.nose) * 20,
+      py: racer.py - Math.sin(racer.nose) * 20,
       vx: (Math.random() - 0.5) * 40,
       vy: (Math.random() - 0.5) * 40 - 20,
       life: 0.5,
@@ -192,218 +186,216 @@ function spawnExhaust(car, dt) {
   }
 }
 
-/** One fixed world step: input, physics, progress, effects, camera. */
-function stepWorld(dt, playerInput) {
-  const raceTime = G.elapsed;
-  const trk = track();
-  for (const car of G.cars) {
-    const prevX = car.x;
-    const prevY = car.y;
-    const wasBoosting = car.boost > 0;
-    if (car.isPlayer) {
-      updateCar(car, playerInput, dt, trk);
-    } else {
-      updateCar(car, driveAI(car, trk, G.cars, dt), dt, trk);
-    }
-    if (!wasBoosting && car.boost > 0 && car.isPlayer) audio.boostWhoosh();
-    updateProgress(car, trk, raceTime);
-    spawnExhaust(car, dt);
-    // Skid marks from the rear wheels while drifting.
-    if (car.drifting) {
-      G.skidMarks.push({
-        x1: prevX - Math.cos(car.angle) * 18,
-        y1: prevY - Math.sin(car.angle) * 18,
-        x2: car.x - Math.cos(car.angle) * 18,
-        y2: car.y - Math.sin(car.angle) * 18,
+// One fixed world step: pedals, physics, progress, effects, camera.
+function tickWorld(dt, playerPedal) {
+  const raceTime = S.clock;
+  const circuit = currentCircuit();
+  for (const racer of S.field) {
+    const wasX = racer.px;
+    const wasY = racer.py;
+    const wasBoosting = racer.boostLeft > 0;
+    if (racer.human) stepRacer(racer, playerPedal, dt, circuit);
+    else stepRacer(racer, pilot(racer, circuit, S.field, dt), dt, circuit);
+    if (!wasBoosting && racer.boostLeft > 0 && racer.human) sound.whoosh();
+    trackProgress(racer, circuit, raceTime);
+    puffExhaust(racer, dt);
+    // Tyre marks from the rear wheels while sliding.
+    if (racer.sliding) {
+      S.skids.push({
+        x1: wasX - Math.cos(racer.nose) * 18,
+        y1: wasY - Math.sin(racer.nose) * 18,
+        x2: racer.px - Math.cos(racer.nose) * 18,
+        y2: racer.py - Math.sin(racer.nose) * 18,
         alpha: 0.55,
       });
     }
   }
-  resolveBumps(G.cars);
-  if (G.skidMarks.length > 500) G.skidMarks.splice(0, G.skidMarks.length - 500);
-  for (const m of G.skidMarks) m.alpha *= 1 - dt * 0.05;
-  for (const p of G.particles) {
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
+  separate(S.field);
+  if (S.skids.length > 500) S.skids.splice(0, S.skids.length - 500);
+  for (const m of S.skids) m.alpha *= 1 - dt * 0.05;
+  for (const p of S.sparks) {
+    p.px += p.vx * dt;
+    p.py += p.vy * dt;
     p.life -= dt;
   }
-  G.particles = G.particles.filter((p) => p.life > 0);
-  G.order = raceOrder(G.cars);
+  S.sparks = S.sparks.filter((p) => p.life > 0);
+  S.order = runningOrder(S.field);
 
-  // Camera chases the player, eased.
+  // The camera chases the player, eased so it never snaps.
   const k = 1 - Math.exp(-4.5 * dt);
-  G.camera.x += (G.player.x - G.camera.x) * k;
-  G.camera.y += (G.player.y - G.camera.y) * k;
+  S.cam.x += (S.player.px - S.cam.x) * k;
+  S.cam.y += (S.player.py - S.cam.y) * k;
 
-  // Engine note follows the player's speed.
-  if (G.screen === 'racing' || G.screen === 'finished') {
-    audio.setEngine(
-      Math.min(1, Math.abs(G.player.speed) / PHYSICS.maxSpeed),
-      G.player.drifting,
-      G.player.boost > 0,
+  // The engine note follows the player's speed.
+  if (S.screen === 'racing' || S.screen === 'finished') {
+    sound.engine(
+      Math.min(1, Math.abs(S.player.vel) / TUNE.top),
+      S.player.sliding,
+      S.player.boostLeft > 0,
     );
   }
-  if (G.player.finished && G.screen === 'racing') finishRace();
+  if (S.player.done && S.screen === 'racing') settleHeat();
 }
 
+// What the painter needs for this frame, in one bundle.
 function currentView() {
-  const p = G.player;
+  const p = S.player;
   return {
-    screen: G.screen,
-    cars: G.cars,
+    screen: S.screen,
+    field: S.field,
     player: p,
-    order: G.order,
-    camera: G.camera,
-    skidMarks: G.skidMarks,
-    particles: G.particles,
-    elapsed: p.finished ? p.finishTime : G.elapsed,
-    countdownLit: G.countdownLit,
-    goFlash: G.goFlash,
-    wrongWay: p.wrongWay > 1.2,
-    demoTime: G.demoTime,
-    mode: G.mode,
-    raceIndex: G.raceIndex,
-    trackDef: TRACKS[G.trackIndex],
-    points: G.points,
-    standingsOrder: G.standingsOrder,
+    order: S.order,
+    cam: S.cam,
+    skids: S.skids,
+    sparks: S.sparks,
+    elapsed: p.done ? p.doneAt : S.clock,
+    lightsLit: S.lightsLit,
+    goFlash: S.goFlash,
+    wrongWay: p.wrong > 1.2,
+    demoClock: S.demoClock,
+    mode: S.mode,
+    heat: S.heat,
+    circuitDef: CIRCUITS[S.circuitIdx],
+    tally: S.tally,
+    table: S.table,
   };
 }
 
 // ---- boot ----
-resetRace();
-G.screen = 'title';
+resetHeat();
+S.screen = 'title';
 
 let lastT = performance.now();
-let shotReady = false;
+let shotDone = false;
 
 function frame(now) {
   requestAnimationFrame(frame);
-  let dt = Math.min(0.05, (now - lastT) / 1000);
+  const dt = Math.min(0.05, (now - lastT) / 1000);
   lastT = now;
-  G.demoTime += dt;
-  if (G.goFlash > 0) G.goFlash = Math.max(0, G.goFlash - dt * 1.4);
+  S.demoClock += dt;
+  if (S.goFlash > 0) S.goFlash = Math.max(0, S.goFlash - dt * 1.4);
 
-  if (input.consumeMute()) {
-    G.muted = audio.toggleMute();
+  if (controls.takeMute()) {
+    S.silenced = sound.flipMute();
   }
 
-  if (!G.frozen) {
-    if (G.screen === 'title') {
-      // Demo race behind the title: everyone auto-drives on Ember Peak.
-      const trk = track();
-      for (const car of G.cars) {
-        updateCar(car, driveAI(car, trk, G.cars, dt), dt, trk);
-        updateProgress(car, trk, G.elapsed);
+  if (!S.held) {
+    if (S.screen === 'title') {
+      // Demo race behind the title: everyone self-drives on Ember Peak.
+      const circuit = currentCircuit();
+      for (const racer of S.field) {
+        stepRacer(racer, pilot(racer, circuit, S.field, dt), dt, circuit);
+        trackProgress(racer, circuit, S.clock);
       }
-      resolveBumps(G.cars);
-      G.order = raceOrder(G.cars);
+      separate(S.field);
+      S.order = runningOrder(S.field);
       const k = 1 - Math.exp(-2.2 * dt);
-      G.camera.x += (G.player.x - G.camera.x) * k;
-      G.camera.y += (G.player.y - G.camera.y) * k;
-      const digit = input.consumeDigit();
-      if (digit === 1) startRace(0, 'champ');
-      else if (digit === 2) startRace(0, 'single');
-      else if (digit === 3) startRace(1, 'single');
-      else if (digit === 4) startRace(2, 'single');
-      else if (input.consumeStart()) {
-        audio.resume();
-        startRace(0, 'champ'); // Space / click: straight into the championship.
+      S.cam.x += (S.player.px - S.cam.x) * k;
+      S.cam.y += (S.player.py - S.cam.y) * k;
+      const digit = controls.takeDigit();
+      if (digit === 1) startHeat(0, 'champ');
+      else if (digit === 2) startHeat(0, 'single');
+      else if (digit === 3) startHeat(1, 'single');
+      else if (digit === 4) startHeat(2, 'single');
+      else if (controls.takeStart()) {
+        sound.prime();
+        startHeat(0, 'champ'); // Space / click: straight into the championship.
       }
-    } else if (G.screen === 'countdown') {
-      G.countdownT -= dt;
-      const lit = Math.max(0, Math.min(3, Math.ceil(COUNTDOWN_SECONDS - G.countdownT)));
-      if (lit > G.countdownLit) {
-        G.countdownLit = lit;
-        audio.countdownBeep();
+    } else if (S.screen === 'countdown') {
+      S.lightsT -= dt;
+      const lit = Math.max(0, Math.min(3, Math.ceil(COUNTDOWN_SECS - S.lightsT)));
+      if (lit > S.lightsLit) {
+        S.lightsLit = lit;
+        sound.tick();
       }
-      if (G.countdownT <= 0) beginRace();
-      if (input.consumePause()) {
-        G.prevScreen = 'countdown';
-        G.screen = 'paused';
+      if (S.lightsT <= 0) toGreen();
+      if (controls.takePause()) {
+        S.backTo = 'countdown';
+        S.screen = 'paused';
       }
-    } else if (G.screen === 'racing') {
-      G.elapsed += dt;
-      stepWorld(dt, autoDrive ? driveAI(G.player, track(), G.cars, dt) : input.read());
-      if (input.consumePause()) {
-        G.prevScreen = 'racing';
-        G.screen = 'paused';
-        audio.engineOff();
+    } else if (S.screen === 'racing') {
+      S.clock += dt;
+      tickWorld(dt, autoDrive ? pilot(S.player, currentCircuit(), S.field, dt) : controls.sample());
+      if (controls.takePause()) {
+        S.backTo = 'racing';
+        S.screen = 'paused';
+        sound.cutEngine();
       }
-    } else if (G.screen === 'paused') {
-      audio.engineOff();
-      if (input.consumePause()) {
-        G.screen = G.prevScreen;
-        audio.resume();
+    } else if (S.screen === 'paused') {
+      sound.cutEngine();
+      if (controls.takePause()) {
+        S.screen = S.backTo;
+        sound.prime();
       }
-    } else if (G.screen === 'finished') {
-      G.elapsed += dt;
-      stepWorld(dt, { throttle: 0, brake: 0, steer: 0 });
-    } else if (G.screen === 'standings') {
+    } else if (S.screen === 'finished') {
+      S.clock += dt;
+      tickWorld(dt, { gas: 0, brake: 0, turn: 0 });
+    } else if (S.screen === 'standings') {
       // Next championship race on Space / click.
-      if (input.consumeStart()) {
-        G.raceIndex += 1;
-        startRace(G.raceIndex, 'champ');
+      if (controls.takeStart()) {
+        S.heat += 1;
+        startHeat(S.heat, 'champ');
       }
-    } else if (G.screen === 'champion') {
+    } else if (S.screen === 'champion') {
       // Nothing to step; the crown screen waits for R (restart below).
     }
 
-    if (input.consumeRestart() && G.screen !== 'title') {
-      audio.resume();
-      G.screen = 'title';
-      G.mode = 'single';
-      G.raceIndex = 0;
-      G.trackIndex = 0;
-      resetRace();
+    if (controls.takeRestart() && S.screen !== 'title') {
+      sound.prime();
+      S.screen = 'title';
+      S.mode = 'single';
+      S.heat = 0;
+      S.circuitIdx = 0;
+      resetHeat();
     }
   }
 
-  renderer.draw(currentView());
-  G.framesDrawn += 1;
+  painter.paint(currentView());
+  S.frames += 1;
 
   // Debug hooks for the play-test driver and the screenshot scenes.
   window.__game = {
-    screen: G.screen,
+    screen: S.screen,
     state: {
-      elapsed: G.elapsed,
+      elapsed: S.clock,
       player: {
-        lap: G.player.lap,
-        speed: G.player.speed,
-        totalProgress: G.player.totalProgress,
+        lap: S.player.lap,
+        speed: S.player.vel,
+        totalProgress: S.player.travel,
       },
-      position: G.order.indexOf(G.player) + 1,
-      lapTimes: [...G.player.lapTimes],
-      mode: G.mode,
-      raceIndex: G.raceIndex,
-      trackIndex: G.trackIndex,
-      points: { ...G.points },
+      position: S.order.indexOf(S.player) + 1,
+      lapTimes: [...S.player.lapTimes],
+      mode: S.mode,
+      raceIndex: S.heat,
+      trackIndex: S.circuitIdx,
+      points: { ...S.tally },
     },
   };
-  if (shotName && !shotReady && G.framesDrawn >= 3) {
-    shotReady = true;
+  if (shotName && !shotDone && S.frames >= 3) {
+    shotDone = true;
     window.__shotReady = true;
   }
 }
 
 requestAnimationFrame(frame);
 
-// Screenshot scenes (?shot=title|race|duel|finish) set up their state, then
-// freeze the world so the frame the camera takes is the staged one.
+// Screenshot scenes (?shot=title|race|duel|finish) set up their state,
+// then freeze the world so the frame the camera takes is the staged one.
 if (shotName) {
-  setupShot(shotName, {
-    G,
-    tracks,
-    track,
-    resetRace,
-    startRace,
-    startCountdown,
-    beginRace,
-    stepWorld,
-    snapCameraToPlayer,
+  stageShot(shotName, {
+    S,
+    circuits,
+    currentCircuit,
+    resetHeat,
+    startHeat,
+    toLights,
+    toGreen,
+    tickWorld,
+    snapCam,
   });
 }
 
 // ?champ=1: skip the menu in a play-test and start the championship.
 if (autoChamp && !shotName) {
-  startRace(0, 'champ');
+  startHeat(0, 'champ');
 }

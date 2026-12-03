@@ -1,16 +1,19 @@
-// A tiny seeded RNG (mulberry32) so decorations, demo traffic and the
-// screenshot scenes are identical on every load with the same seed.
-export function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function () {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+// Seeded chance, so the scenery, the demo traffic and the screenshot
+// scenes come out the same on every load with the same seed. A tiny
+// xorshift generator: cheap, deterministic, good enough for decoration.
+
+export function makeSeeded(seed) {
+  let s = (seed >>> 0) || 0x9e3779b9;
+  return function next() {
+    s ^= s << 13;
+    s >>>= 0;
+    s ^= s >> 17;
+    s ^= s << 5;
+    s >>>= 0;
+    return s / 4294967296;
   };
 }
 
-export function pick(rng, arr) {
-  return arr[Math.floor(rng() * arr.length)];
+export function choice(rng, list) {
+  return list[Math.floor(rng() * list.length)];
 }
